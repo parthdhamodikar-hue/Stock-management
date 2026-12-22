@@ -1,0 +1,169 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PW Kit Manager</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#172033;--mut:#667085;--line:#e3e6ec;--acc:#c2540a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10141d;--card:#1a202c;--ink:#e8ebf2;--mut:#9aa4b8;--line:#2e3648;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10141d;--card:#1a202c;--ink:#e8ebf2;--mut:#9aa4b8;--line:#2e3648;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+header{background:#172033;color:#fff;padding:14px 16px;font-weight:700}main{max-width:900px;margin:auto;padding:12px}
+section,.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.stat{flex:1;min-width:110px;margin:0}.stat b{display:block;font-size:22px}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px}
+button{cursor:pointer}button.go{background:var(--acc);color:#fff;border-color:var(--acc)}button:disabled{opacity:.5}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px;border-bottom:1px solid var(--line);white-space:nowrap}
+small{color:var(--mut)}h3{margin:0 0 8px}[hidden]{display:none!important}
+</style>
+<header>PW Kit Manager <small style="color:#cbd2e0">Student Kit Distribution System</small></header>
+<main>
+<p id="msg" role="status">Loading your records…</p>
+<div class="row" id="stats"></div><br>
+<nav class="row"><button data-tab="students">Students</button><button data-tab="stock">Stock</button><button data-tab="history">History</button></nav><br>
+<div id="students">
+ <section id="panel" hidden></section>
+ <section><h3>Register student</h3><div class="row">
+  <input id="code" placeholder="Student ID"><input id="name" placeholder="Student name"><select id="cls"></select><input id="session" placeholder="Session, e.g. 2026-27" size="18"><button class="go" id="add">Register</button></div></section>
+ <section><div class="row"><input id="q" placeholder="Search ID or name"><select id="fc"></select><select id="fs"><option value="">All statuses</option><option value="open">All pending</option><option>Not started</option><option>Partial</option><option>Size mismatch</option><option>Complete</option></select></div><div class="scroll" id="list"></div></section>
+</div>
+<div id="stock" hidden>
+ <section><h3>Add stock</h3><div class="row"><select id="item"></select><select id="kind"><option>Received</option><option>Opening</option><option>Correction</option></select><input id="qty" type="number" placeholder="Qty" style="width:90px"><input id="note" placeholder="Supplier / remarks"><button class="go" id="addStock">Save</button></div></section>
+ <section class="scroll" id="inv"></section><section class="scroll" id="receipts"></section>
+</div>
+<div id="history" hidden><section><button id="csv">Export CSV</button> <button id="backup">Backup</button> <label id="restoreBox">Restore <input type="file" id="restore" accept=".json"></label><div class="scroll" id="hist"></div></section></div>
+</main>
+<script>
+const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const CLASSES=['11th NEET','11th JEE','12th NEET','12th JEE','8th CBSE','9th CBSE','9th ICSE','10th CBSE','10th ICSE'], SIZES=['S','M','L','XL','XXL','XXXL'], LOW=10;
+const needsDpp=c=>!c.startsWith('11')&&!c.startsWith('12');
+const ITEMS=[...CLASSES.map(c=>'Module|'+c),...CLASSES.filter(needsDpp).map(c=>'DPP|'+c),...SIZES.map(s=>'T-shirt|'+s),'Bag'];
+const label=k=>k.replace('|',' · ');
+let students=[],receipts=[],sCol,rCol,ready={},sel=null,busy=false;
+const opts=(a,first)=>(first?`<option value="">${first}</option>`:'')+a.map(x=>`<option value="${x}">${label(x)}</option>`).join('');
+$('cls').innerHTML=opts(CLASSES,'Class');$('fc').innerHTML=opts(CLASSES,'All classes');$('item').innerHTML=opts(ITEMS);
+const table=(head,rows)=>rows.length?`<table><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.join('')}</table>`:'<p><small>Nothing here yet.</small></p>';
+const live=s=>(s.tx||[]).filter(t=>!t.void).flatMap(t=>t.items);
+function kit(s){
+ const have={Module:0,DPP:0,Bag:0},shirts={};
+ for(const {k,q} of live(s)){const [type,v]=k.split('|');if(type==='T-shirt')shirts[v]=(shirts[v]||0)+q;else have[type]+=q}
+ const same=Math.max(0,...Object.values(shirts)),sizes=Object.keys(shirts),total=sizes.reduce((n,x)=>n+shirts[x],0);
+ const left={Module:Math.max(0,1-have.Module),DPP:needsDpp(s.cls)?Math.max(0,1-have.DPP):0,'T-shirt':Math.max(0,2-same),Bag:Math.max(0,1-have.Bag)};
+ const status=!live(s).length?'Not started':Object.values(left).every(n=>!n)?'Complete':sizes.length>1?'Size mismatch':'Partial';
+ return {have,shirts,total,left,status};
+}
+function stock(){
+ const m=Object.fromEntries(ITEMS.map(k=>[k,{open:0,got:0,out:0}]));
+ for(const r of receipts)m[r.k][r.kind==='Opening'?'open':'got']+=r.q;
+ for(const s of students)for(const {k,q} of live(s))m[k].out+=q;
+ for(const x of Object.values(m))x.left=x.open+x.got-x.out;
+ return m;
+}
+const history=()=>students.flatMap(s=>(s.tx||[]).map(t=>({s,t}))).sort((a,b)=>b.t.at.localeCompare(a.t.at));
+const when=d=>new Date(d).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'});
+const lines=t=>t.items.map(i=>label(i.k)+' × '+i.q).join(', ');
+function render(){
+ const m=stock(),all=students.map(s=>({s,k:kit(s)})),done=all.filter(x=>x.k.status==='Complete').length;
+ const low=ITEMS.filter(k=>m[k].left<=LOW).length;
+ $('stats').innerHTML=[['Students',students.length],['Complete kits',done],['Pending kits',students.length-done],['Low stock items',low]].map(([a,b])=>`<div class="stat">${a}<b>${b}</b></div>`).join('');
+ const q=$('q').value.toLowerCase(),fc=$('fc').value,fs=$('fs').value;
+ $('list').innerHTML=table(['ID','Name','Class','Status','Pending',''],all.filter(({s,k})=>(s.code+' '+s.name).toLowerCase().includes(q)&&(!fc||s.cls===fc)&&(!fs||(fs==='open'?k.status!=='Complete':k.status===fs))).map(({s,k})=>`<tr><td>${esc(s.code)}</td><td>${esc(s.name)}</td><td>${s.cls}</td><td>${k.status}</td><td>${Object.entries(k.left).filter(x=>x[1]).map(([a,n])=>a+' '+n).join(', ')||'–'}</td><td><button data-open="${esc(s.code)}">Open</button></td></tr>`));
+ $('inv').innerHTML=table(['Item','Opening','Received','Issued','Available',''],ITEMS.map(k=>{const x=m[k];return `<tr><td>${label(k)}</td><td>${x.open}</td><td>${x.got}</td><td>${x.out}</td><td><b>${x.left}</b></td><td>${x.left<=0?'Out':x.left<=LOW?'Low':''}</td></tr>`}));
+ $('receipts').innerHTML=table(['Date','Type','Item','Qty','Remarks'],[...receipts].sort((a,b)=>b.at.localeCompare(a.at)).map(r=>`<tr><td>${when(r.at)}</td><td>${r.kind}</td><td>${label(r.k)}</td><td>${r.q}</td><td>${esc(r.note)}</td></tr>`));
+ $('hist').innerHTML=table(['Date','Student','Items','Remarks',''],history().map(({s,t})=>`<tr><td>${when(t.at)}</td><td>${esc(s.code)} ${esc(s.name)}</td><td>${lines(t)}</td><td>${esc(t.void?'Reversed: '+t.void:t.why)}</td><td>${t.void?'':`<button data-void="${t.id}" data-s="${esc(s.code)}">Reverse</button>`}</td></tr>`));
+}
+function panel(){
+ const s=students.find(x=>x.code===sel),p=$('panel');p.hidden=!s;if(!s)return;
+ const k=kit(s),m=stock();
+ const check=(type,key)=>k.left[type]?`<label><input type="checkbox" data-k="${key}"> ${type} <small>(${m[key].left} in stock)</small></label>`:`<small>${type}: ${k.have[type]?'issued':'not required'}</small>`;
+ p.innerHTML=`<h3>${esc(s.code)} · ${esc(s.name)}</h3><p>${s.cls} · ${esc(s.session)} · <b>${k.status}</b><br><small>T-shirts issued: ${Object.entries(k.shirts).map(([a,n])=>n+' × '+a).join(', ')||'none'}</small></p>
+ <div class="row">${check('Module','Module|'+s.cls)}${check('DPP','DPP|'+s.cls)}${check('Bag','Bag')}</div><br>
+ <div class="row">${k.left['T-shirt']?`T-shirt <select id="size">${SIZES.map(x=>`<option value="${x}"${k.shirts[x]?' selected':''}>${x} (${m['T-shirt|'+x].left} in stock)</option>`).join('')}</select><select id="n"><option value="0">None</option><option value="1">1</option>${k.left['T-shirt']>1?'<option value="2">2</option>':''}</select>`:'<small>T-shirts: complete</small>'}</div><br>
+ <input id="why" placeholder="Remarks (required for size exception)" style="width:100%"><p id="sum"></p>
+ <div class="row"><button class="go" id="give">Review</button><button id="close">Close</button></div>`;
+ let pending=null;
+ p.oninput=e=>{if(e.target.id!=='why'){pending=null;$('give').textContent='Review';$('sum').textContent=''}};
+ $('close').onclick=()=>{sel=null;panel()};
+ $('give').onclick=()=>{
+  const items=[...p.querySelectorAll('[data-k]:checked')].map(c=>({k:c.dataset.k,q:1}));
+  const n=+($('n')?.value||0),size=$('size')?.value;if(n)items.push({k:'T-shirt|'+size,q:n});
+  if(!items.length)return say('Select at least one item.');
+  const now=stock(),short=items.find(i=>now[i.k].left<i.q);if(short)return say('Not enough stock: '+label(short.k));
+  const odd=n&&(Object.keys(k.shirts).some(x=>x!==size)||k.total+n>2),why=$('why').value.trim();
+  if(odd&&!why)return say('Different size or extra T-shirt: enter a reason in Remarks to record an exception.');
+  const sig=JSON.stringify(items);
+  if(pending!==sig){pending=sig;$('sum').textContent=(odd?'EXCEPTION. ':'')+'Issue to '+s.name+': '+lines({items});$('give').textContent='Confirm issue';return}
+  save(sCol.doc(s.code),{...s,tx:[...(s.tx||[]),{id:crypto.randomUUID(),at:new Date().toISOString(),items,why}]},'Distribution saved.');
+ };
+}
+const say=t=>$('msg').textContent=t;
+async function save(ref,data,ok){
+ if(busy)return;if(!(ready.s&&ready.r))return say('Still connecting. Try again in a moment.');
+ busy=true;say('Saving…');
+ try{await ref.set(data);say(ok);setTimeout(panel);return true}catch(e){say('Not saved: '+(e.message||e.code))}finally{busy=false}
+}
+$('add').onclick=async()=>{
+ const code=$('code').value.trim().toUpperCase(),name=$('name').value.trim(),cls=$('cls').value,session=$('session').value.trim();
+ if(!/^[A-Z0-9_-]{1,40}$/.test(code)||!name||!cls||!session)return say('Fill all fields. ID can use letters, numbers, - and _.');
+ sel=code;
+ if(students.some(s=>s.code===code)){panel();return say('That ID is already registered. Opened the existing student.')}
+ if(await save(sCol.doc(code),{code,name,cls,session,at:new Date().toISOString(),tx:[]},'Student registered.'))$('code').value=$('name').value='';
+};
+$('addStock').onclick=async()=>{
+ const k=$('item').value,kind=$('kind').value,q=Number($('qty').value),note=$('note').value.trim();
+ if(!Number.isInteger(q)||!q||(q<0&&kind!=='Correction'))return say('Enter a whole quantity (negative only for a correction).');
+ if(kind==='Correction'&&!note)return say('A correction needs a reason.');
+ if(stock()[k].left+q<0)return say('Stock cannot go below zero.');
+ if(await save(rCol.doc(crypto.randomUUID()),{k,kind,q,note,at:new Date().toISOString()},'Stock saved.'))$('qty').value=$('note').value='';
+};
+let voiding=null;
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.tab)for(const id of ['students','stock','history'])$(id).hidden=id!==d.tab;
+ if(d.open){sel=d.open;panel();scrollTo(0,0)}
+ if(d.void){
+  if(voiding!==d.void){voiding=d.void;const i=document.createElement('input');i.id='vr';i.placeholder='Reason';$('vr')?.remove();b.before(i);b.textContent='Confirm';return}
+  const reason=$('vr')?.value.trim(),s=students.find(x=>x.code===d.s);
+  if(!reason)return say('Enter a reason to reverse.');
+  save(sCol.doc(s.code),{...s,tx:s.tx.map(t=>t.id===d.void?{...t,void:reason}:t)},'Transaction reversed.');
+ }
+});
+for(const id of ['q','fc','fs'])$(id).oninput=render;
+let dl;
+$('csv').onclick=async()=>{
+ if(!dl)return say('Downloads are not available in this view.');
+ const cell=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};
+ const rows=[['Date','Student ID','Name','Class','Item','Quantity','Remarks','Reversed']];
+ for(const {s,t} of history())for(const i of t.items)rows.push([when(t.at),s.code,s.name,s.cls,label(i.k),i.q,t.why,t.void]);
+ try{await dl.save({filename:'kit-distribution.csv',data:'\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\n')})}catch(e){say('Export not saved.')}
+};
+const SHEETS=!!window.google?.script, KEY='pwkit';
+const run=(fn,...a)=>new Promise((ok,no)=>google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](...a));
+const readLocal=()=>JSON.parse(localStorage.getItem(KEY)||'{}');
+let data={};
+function refresh(){const v=Object.values(data);students=v.filter(d=>d.code);receipts=v.filter(d=>d.kind);render()}
+async function put(id,rec){
+ if(SHEETS)await run('saveRecord',id,JSON.stringify(rec));
+ else{data=readLocal();localStorage.setItem(KEY,JSON.stringify({...data,[id]:rec}))}
+ data[id]=rec;refresh();
+}
+sCol=rCol={doc:id=>({set:rec=>put(id,rec)})};
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click()}
+dl={save:async({filename,data})=>download(filename,data,'text/csv')};
+$('backup').onclick=()=>download('pwkit-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(data),'application/json');
+$('restoreBox').hidden=SHEETS;
+$('restore').onchange=async e=>{
+ try{
+  const next=JSON.parse(await e.target.files[0].text());
+  if(!Object.values(next).every(d=>d.code||d.kind))throw 0;
+  if(!confirm('Replace all records in this browser with the backup?'))return;
+  localStorage.setItem(KEY,JSON.stringify(next));data=next;ready={s:true,r:true};sel=null;panel();refresh();say('Backup restored.');
+ }catch{say('That is not a valid backup file.')}
+};
+addEventListener('storage',()=>{if(!SHEETS){data=readLocal();refresh();panel()}});
+(async()=>{
+ try{
+  data=SHEETS?Object.fromEntries((await run('loadRecords')).map(([id,j])=>[id,JSON.parse(j)])):readLocal();
+  ready={s:true,r:true};refresh();say(SHEETS?'Saving to Google Sheets.':'Saving in this browser only. Take backups regularly.');
+ }catch(e){say('Could not load records, so saving is off: '+(e.message||e))}
+})();
+</script>
